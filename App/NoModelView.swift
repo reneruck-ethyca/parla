@@ -69,6 +69,11 @@ struct NoModelView: View {
                 }
                 if case .noModel = kind {
                     Button {
+                        openSettings()
+                    } label: {
+                        Label("Manage Models…", systemImage: "square.and.arrow.down")
+                    }
+                    Button {
                         revealModelsFolder()
                     } label: {
                         Label("Reveal Models folder", systemImage: "folder")
@@ -133,6 +138,12 @@ struct NoModelView: View {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(command, forType: .string)
         copied = true
+    }
+
+    /// Open the Settings window (Models tab lives there). Selector is
+    /// `showSettingsWindow:` on macOS 13+; best-effort, no-op if unavailable.
+    private func openSettings() {
+        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
     }
 
     private func revealModelsFolder() {

@@ -1,16 +1,25 @@
 import SwiftUI
 import TranscribeCore
 
-/// Settings pane (⌘,). Resolves the brief's "model picker in settings" plus the
-/// streaming/batch switch and hotkey behaviour. All state lives in
-/// `TranscriptionSettings`; changing the model/quant here is what the app reads
-/// next time it builds an engine.
+/// Settings pane (⌘,). Two tabs: **General** (mode / recording / export) and
+/// **Models** (the model manager — list, download, select, delete). Model and
+/// quant selection now live in the Models tab; all state is `TranscriptionSettings`.
 struct SettingsView: View {
     @ObservedObject var store: SettingsStore
 
     private var binding: Binding<TranscriptionSettings> { $store.settings }
 
     var body: some View {
+        TabView {
+            generalTab
+                .tabItem { Label("General", systemImage: "gearshape") }
+            ModelManagerView(store: store)
+                .tabItem { Label("Models", systemImage: "square.and.arrow.down") }
+        }
+        .frame(width: 580, height: 500)
+    }
+
+    private var generalTab: some View {
         Form {
             Section("Transcription mode") {
                 Picker("Mode", selection: binding.mode) {
@@ -31,22 +40,16 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Model") {
-                Picker("Model", selection: binding.modelID) {
-                    ForEach(ModelCatalog.all) { model in
-                        Text(model.displayName).tag(model.id)
-                    }
+            Section("Active model") {
+                let model = store.settings.selectedModel
+                LabeledContent("Model", value: model.displayName)
+                LabeledContent("Quant", value: store.settings.quant.title)
+                if store.settings.resolvedModelPath() == nil {
+                    Label("Not downloaded — pick or download it in the Models tab.",
+                          systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
                 }
-                Text("\(store.settings.selectedModel.languages) · \(store.settings.selectedModel.note)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                Picker("Quantization", selection: binding.quant) {
-                    ForEach(store.settings.selectedModel.availableQuants) { q in
-                        Text("\(q.title) — \(q.blurb)").tag(q)
-                    }
-                }
-                modelStatus
             }
 
             Section("Recording") {
@@ -68,33 +71,5 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 500)
-        .onChange(of: store.settings.modelID) { _ in
-            // Keep the quant valid for the newly selected model.
-            let quants = store.settings.selectedModel.availableQuants
-            if !quants.contains(store.settings.quant) {
-                store.settings.quant = store.settings.selectedModel.defaultQuant
-            }
-        }
-    }
-
-    @ViewBuilder private var modelStatus: some View {
-        if let path = store.settings.resolvedModelPath() {
-            Label("Found: \(path)", systemImage: "checkmark.circle")
-                .font(.caption)
-                .foregroundStyle(.green)
-        } else {
-            let model = store.settings.selectedModel
-            let expected = ModelStore.expectedURL(for: model, quant: store.settings.quant).path
-            VStack(alignment: .leading, spacing: 4) {
-                Label("Not downloaded — using mock engine until then.",
-                      systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
-                Text("Expected at \(expected)")
-                Text("Download: scripts/download-model.sh \(model.id) \(store.settings.quant.rawValue)")
-                    .textSelection(.enabled)
-            }
-            .font(.caption)
-        }
     }
 }
