@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Local dev builds run UN-sandboxed. With no code-signing identity the app is
+     ad-hoc signed, and ad-hoc + com.apple.security.app-sandbox aborts at launch
+     in libsecinit (it can't create the sandbox container). Un-sandboxed, the app
+     reads models from ~/Library/Application Support/TranscribeMac/Models and gets
+     the mic via TCC (NSMicrophoneUsageDescription in Info.plist).
+
+     For Mac App Store distribution, re-add these with a real signing identity/team
+     (and place models in the app container — NoModelView's "Reveal Models folder"):
+       <key>com.apple.security.app-sandbox</key><true/>
+       <key>com.apple.security.device.audio-input</key><true/>
+-->
+<plist version="1.0">
+<dict/>
+</plist>

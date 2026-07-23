@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  core:
+    name: Core + CLI (swift build/test)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Swift version
+        run: swift --version
+      - name: Build
+        run: swift build
+      - name: Test
+        run: swift test
+      - name: CLI smoke test (mock engine; no model in CI)
+        run: |
+          swift run transcribe-cli samples/tone-16k-mono.wav --mock
+          swift run transcribe-cli samples/tone-16k-mono.wav --mock --mode streaming
+
+  app:
+    name: macOS app (xcodebuild)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        run: xcodegen generate
+      - name: Build app
+        run: |
+          xcodebuild \
+            -project TranscribeMac.xcodeproj \
+            -scheme TranscribeMac \
+            -configuration Debug \
+            -destination 'platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            build

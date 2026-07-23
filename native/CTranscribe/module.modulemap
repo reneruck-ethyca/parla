@@ -1,0 +1,12 @@
+// C-interop module exposing transcribe.cpp's public C ABI (include/transcribe.h)
+// to Swift. This target is only added to the package when the TRANSCRIBE_CPP /
+// TRANSCRIBE_LIB environment variables are set (see Package.swift), so the
+// default build stays pure-Swift and needs no native library.
+//
+// `shim.h` does `#include <transcribe.h>`; the header is found via the
+// `-Xcc -I$TRANSCRIBE_CPP/include` flag that Package.swift adds to TranscribeCore,
+// and `libtranscribe` is linked via `-L$TRANSCRIBE_LIB -ltranscribe`.
+module CTranscribe [system] {
+    header "shim.h"
+    export *
+}

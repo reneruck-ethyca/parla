@@ -1,0 +1,75 @@
+# XcodeGen spec for the macOS app target.
+#
+# The SwiftUI app needs a real .app bundle (mic-permission Info.plist +
+# entitlements), which SwiftPM can't produce. Rather than hand-build and commit
+# an .xcodeproj, generate one reproducibly:
+#
+#   brew install xcodegen        # once
+#   xcodegen generate            # writes TranscribeMac.xcodeproj
+#   open TranscribeMac.xcodeproj # then just Run
+#
+# The app target pulls in App/*.swift and depends on the local TranscribeCore
+# Swift package (this same repo). `swift build` / `swift test` still cover the
+# core + CLI independently.
+name: TranscribeMac
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    macOS: "13.0"
+  createIntermediateGroups: true
+
+packages:
+  TranscribeCore:
+    path: .
+
+targets:
+  TranscribeMac:
+    type: application
+    platform: macOS
+    sources:
+      - path: App
+    dependencies:
+      - package: TranscribeCore
+        product: TranscribeCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.TranscribeMac
+        PRODUCT_NAME: TranscribeMac
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/TranscribeMac.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_HARDENED_RUNTIME: YES
+        SWIFT_VERSION: "5.9"
+        # For local runs, ad-hoc signing is enough; set a team for distribution.
+        CODE_SIGN_STYLE: Automatic
+        # Native transcribe.cpp backend (vendored submodule). Xcode evaluates
+        # Package.swift on its own and doesn't see shell env vars, so the header
+        # path + static-link recipe (from build/transcribe-link.json) live here
+        # too. Package.swift's on-disk detection turns the CTranscribe module on;
+        # these make the app find <transcribe.h> and link the archives.
+        HEADER_SEARCH_PATHS:
+          - $(SRCROOT)/vendor/transcribe.cpp/include
+        LIBRARY_SEARCH_PATHS:
+          - $(SRCROOT)/vendor/transcribe.cpp/build/src
+          - $(SRCROOT)/vendor/transcribe.cpp/build/ggml/src
+          - $(SRCROOT)/vendor/transcribe.cpp/build/ggml/src/ggml-metal
+        OTHER_LDFLAGS:
+          - -ltranscribe
+          - -lggml
+          - -lggml-base
+          - -lggml-cpu
+          - -lggml-metal
+          - -lc++
+          - -lm
+          - -framework
+          - Accelerate
+          - -framework
+          - Metal
+          - -framework
+          - MetalKit
+    # Emit a *shared* scheme so `xcodebuild -scheme TranscribeMac` works in CI
+    # (Xcode would otherwise only auto-create a personal scheme on first open).
+    scheme:
+      testTargets: []

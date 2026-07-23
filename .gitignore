@@ -1,0 +1,17 @@
+# SwiftPM
+.build/
+.swiftpm/
+Package.resolved
+
+# Xcode — the .xcodeproj is generated from project.yml by XcodeGen, so it is not
+# committed. Run `xcodegen generate` after checkout.
+*.xcodeproj/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+
+# Models are downloaded locally, never committed.
+*.gguf
+
+# macOS
+.DS_Store
