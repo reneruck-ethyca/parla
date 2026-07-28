@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import TranscribeCore
 
 /// Settings pane (⌘,). Two tabs: **General** (mode / recording / export) and
@@ -62,14 +63,50 @@ struct SettingsView: View {
             }
 
             Section("Export") {
-                Toggle("Auto-save transcript when a session ends", isOn: binding.autoExport)
+                Toggle("Auto-save transcript when a recording ends", isOn: binding.autoExport)
                 Picker("Format", selection: binding.exportFormat) {
                     ForEach(TranscriptFormat.allCases) { f in
                         Text(f.title).tag(f)
                     }
                 }
+                LabeledContent("Save to") {
+                    HStack(spacing: 8) {
+                        Text(exportDirectoryDisplay)
+                            .lineLimit(1).truncationMode(.middle)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Choose…") { chooseExportDirectory() }
+                        if store.settings.exportDirectory != nil {
+                            Button("Reset") { store.settings.exportDirectory = nil }
+                        }
+                    }
+                }
+                Text("Recordings are saved as recording-<timestamp>.\(store.settings.exportFormat.fileExtension) here.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
+    }
+
+    /// The configured base directory, or the `~/Documents/parla` default.
+    private var exportDirectoryDisplay: String {
+        if let custom = store.settings.exportDirectory,
+           !custom.trimmingCharacters(in: .whitespaces).isEmpty {
+            return (custom as NSString).abbreviatingWithTildeInPath
+        }
+        return "~/Documents/parla"
+    }
+
+    private func chooseExportDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Choose"
+        if panel.runModal() == .OK, let url = panel.url {
+            store.settings.exportDirectory = url.path
+        }
     }
 }

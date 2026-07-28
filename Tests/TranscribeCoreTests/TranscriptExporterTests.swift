@@ -34,6 +34,12 @@ final class TranscriptExporterTests: XCTestCase {
         XCTAssertTrue(exporter.suggestedFileName(format: .plainText).hasPrefix("transcript-"))
     }
 
+    func testSuggestedFileNameCustomPrefix() {
+        let name = exporter.suggestedFileName(prefix: "recording", format: .plainText, date: date)
+        XCTAssertTrue(name.hasPrefix("recording-"))
+        XCTAssertTrue(name.hasSuffix(".txt"))
+    }
+
     func testWriteThenReadBack() throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("exporter-test-\(UUID().uuidString).txt")

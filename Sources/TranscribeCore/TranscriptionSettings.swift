@@ -15,14 +15,18 @@ public struct TranscriptionSettings: Codable, Equatable, Sendable {
     public var autoExport: Bool
     /// Export format for saved transcripts.
     public var exportFormat: TranscriptFormat
+    /// Base directory for auto-saved recordings. `nil` → `~/Documents/parla`.
+    /// Tilde-prefixed paths are expanded by the caller.
+    public var exportDirectory: String?
 
     public init(mode: TranscriptionMode = .batch,
                 modelID: String = ModelCatalog.defaultModel.id,
                 quant: Quant = .q5_k_m,
                 modelPathOverride: String? = nil,
                 holdToTalk: Bool = false,
-                autoExport: Bool = false,
-                exportFormat: TranscriptFormat = .plainText) {
+                autoExport: Bool = true,
+                exportFormat: TranscriptFormat = .plainText,
+                exportDirectory: String? = nil) {
         self.mode = mode
         self.modelID = modelID
         self.quant = quant
@@ -30,6 +34,7 @@ public struct TranscriptionSettings: Codable, Equatable, Sendable {
         self.holdToTalk = holdToTalk
         self.autoExport = autoExport
         self.exportFormat = exportFormat
+        self.exportDirectory = exportDirectory
     }
 
     /// The catalog entry for the selected id, falling back to the default.

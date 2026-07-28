@@ -58,13 +58,16 @@ public struct TranscriptExporter {
     }
 
     /// A default, filesystem-safe filename such as
-    /// `transcript-2026-07-21-140355.txt`.
-    public func suggestedFileName(format: TranscriptFormat, date: Date = Date()) -> String {
+    /// `transcript-2026-07-21-140355.txt`. `prefix` names the file family
+    /// (`transcript` for interactive saves, `recording` for auto-saves).
+    public func suggestedFileName(prefix: String = "transcript",
+                                  format: TranscriptFormat,
+                                  date: Date = Date()) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = TimeZone.current
         f.dateFormat = "yyyy-MM-dd-HHmmss"
-        return "transcript-\(f.string(from: date)).\(format.fileExtension)"
+        return "\(prefix)-\(f.string(from: date)).\(format.fileExtension)"
     }
 
     private static func timestamp(_ date: Date) -> String {

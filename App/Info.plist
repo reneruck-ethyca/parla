@@ -4,5 +4,9 @@
 <dict>
     <key>NSMicrophoneUsageDescription</key>
     <string>Transcribes your speech locally on this device. Audio never leaves your Mac.</string>
+    <!-- Menu-bar agent: no Dock icon, runs in the background. Controls live in the
+         menu bar; the window opens on demand. -->
+    <key>LSUIElement</key>
+    <true/>
 </dict>
 </plist>

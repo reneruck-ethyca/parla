@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
+import UserNotifications
 import TranscribeCore
 
 @MainActor
@@ -14,16 +15,18 @@ final class TranscriptionViewModel: ObservableObject {
     /// between hitting Record and audio actually being captured — the engine
     /// reads the model into memory (and spins up Metal) there.
     enum Phase: Equatable {
-        case idle, loadingModel, recording, finalizing, done
+        case idle, loadingModel, recording, paused, finalizing, done
         case failed(String)
     }
 
     /// True only while capturing — drives the Stop button, push-to-talk, export.
     var isRecording: Bool { phase == .recording }
-    /// Busy = mid-transition; starting/toggling is a no-op until it settles.
+    /// A capture session is live (recording or paused) — End is available.
+    var isActive: Bool { phase == .recording || phase == .paused }
+    /// Busy = a session is in flight; starting/toggling is a no-op until it settles.
     var isBusy: Bool {
         switch phase {
-        case .loadingModel, .recording, .finalizing: return true
+        case .loadingModel, .recording, .paused, .finalizing: return true
         case .idle, .done, .failed: return false
         }
     }
@@ -35,14 +38,24 @@ final class TranscriptionViewModel: ObservableObject {
         case .idle: return "Idle"
         case .loadingModel: return "Loading model…"
         case .recording: return activeMode == .streaming ? "Listening (live)" : "Recording"
+        case .paused: return "Paused"
         case .finalizing: return "Transcribing…"
         case .done: return "Done"
         case .failed(let message): return message
         }
     }
 
+    /// SF Symbol for the menu-bar item, reflecting the current phase.
+    var menuBarIcon: String {
+        switch phase {
+        case .idle, .done, .failed: return "waveform.circle"
+        case .loadingModel, .finalizing: return "hourglass"
+        case .recording: return "record.circle.fill"
+        case .paused: return "pause.circle.fill"
+        }
+    }
+
     private let store: SettingsStore
-    private let makeEngine: @Sendable () throws -> TranscribeEngine
     private let exporter = TranscriptExporter()
 
     // Rebuilt per session so a settings change (mode/model) takes effect on the
@@ -55,10 +68,8 @@ final class TranscriptionViewModel: ObservableObject {
     private var chunkSink: AsyncStream<[Float]>.Continuation?
     private var consumeTask: Task<Void, Never>?
 
-    init(store: SettingsStore,
-         makeEngine: @escaping @Sendable () throws -> TranscribeEngine) {
+    init(store: SettingsStore) {
         self.store = store
-        self.makeEngine = makeEngine
     }
 
     func toggle() {
@@ -74,18 +85,38 @@ final class TranscriptionViewModel: ObservableObject {
         detail = ""
         phase = .loadingModel   // instant feedback; the model load below is the lag
 
+        // Snapshot the bits the detached load needs off the main actor.
+        let mock = TranscribeApp.mockForced
+        let settings = store.settings
+
         Task { [self] in
             guard await AudioCapture.requestPermission() else {
-                phase = .failed("Microphone permission denied")
+                fail("Microphone permission denied")
                 return
+            }
+            // Resolve the model the same way the window's setup screen does, so the
+            // menu bar can start a recording with no window open. No silent fallback:
+            // if nothing resolves we surface a clear error + notification.
+            let modelPath: String
+            if mock {
+                modelPath = ""   // makeEngine ignores the path when TRANSCRIBE_MOCK=1
+            } else {
+                let resolution = ModelDiscovery.discover(
+                    preferredModel: settings.selectedModel,
+                    preferredQuant: settings.quant,
+                    override: settings.modelPathOverride)
+                guard case let .found(path, _) = resolution else {
+                    fail("No model found — open the window to download one")
+                    return
+                }
+                modelPath = path
             }
             do {
                 // Loading the model (transcribe_open: ~500 MB + Metal init) is the
                 // slow step. Run it off the main thread so the "Loading…" UI stays
                 // responsive, then hand the engine to the serializing actor.
-                let make = makeEngine
                 let engine = try await Task.detached(priority: .userInitiated) {
-                    try make()
+                    try TranscribeApp.makeEngine(modelPath: modelPath)
                 }.value
                 let transcriber = Transcriber(engine: engine)
                 self.transcriber = transcriber
@@ -111,8 +142,26 @@ final class TranscriptionViewModel: ObservableObject {
                 phase = .recording
             } catch {
                 self.transcriber = nil
-                phase = .failed("Couldn’t start: \(error.localizedDescription)")
+                fail("Couldn’t start: \(error.localizedDescription)")
             }
+        }
+    }
+
+    /// Pause capture without finalizing: the audio tap stops, but the buffer,
+    /// engine, and drain task stay alive so `resume()` picks up where it left off.
+    func pause() {
+        guard phase == .recording else { return }
+        capture?.stop()
+        phase = .paused
+    }
+
+    func resume() {
+        guard phase == .paused, let capture else { return }
+        do {
+            try capture.start()
+            phase = .recording
+        } catch {
+            fail("Couldn’t resume: \(error.localizedDescription)")
         }
     }
 
@@ -128,7 +177,7 @@ final class TranscriptionViewModel: ObservableObject {
     }
 
     func stop() {
-        guard phase == .recording else { return }
+        guard isActive else { return }   // recording or paused
         capture?.stop()
         capture = nil
         chunkSink?.finish()   // no more chunks; let the drain task finish
@@ -152,7 +201,7 @@ final class TranscriptionViewModel: ObservableObject {
             transcript = final
             transcriber = nil
             phase = .done
-            if store.settings.autoExport, canExport { autoExport() }
+            if store.settings.autoExport, canExport { autoSave() }
         }
     }
 
@@ -171,39 +220,81 @@ final class TranscriptionViewModel: ObservableObject {
         write(to: url, format: format)
     }
 
-    /// Auto-export into the sandbox-writable Documents directory on stop.
-    private func autoExport() {
+    /// Auto-save on finish: write `recording-<timestamp>.<ext>` into the configured
+    /// base directory (default `~/Documents/parla`) and post a notification.
+    private func autoSave() {
         let format = store.settings.exportFormat
-        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        let url = dir.appendingPathComponent(exporter.suggestedFileName(format: format))
-        write(to: url, format: format)
+        let dir = recordingsDirectory()
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        } catch {
+            detail = "Save failed: \(error.localizedDescription)"
+            return
+        }
+        let name = exporter.suggestedFileName(prefix: "recording", format: format)
+        let url = dir.appendingPathComponent(name)
+        if write(to: url, format: format) {
+            notify(title: "Recording saved", body: url.lastPathComponent)
+        }
     }
 
-    private func write(to url: URL, format: TranscriptFormat) {
+    /// The base directory for auto-saved recordings: the configured path (tilde
+    /// expanded) or `~/Documents/parla`.
+    private func recordingsDirectory() -> URL {
+        if let custom = store.settings.exportDirectory,
+           !custom.trimmingCharacters(in: .whitespaces).isEmpty {
+            return URL(fileURLWithPath: (custom as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return docs.appendingPathComponent("parla", isDirectory: true)
+    }
+
+    @discardableResult
+    private func write(to url: URL, format: TranscriptFormat) -> Bool {
         do {
             try exporter.write(transcript, to: url, format: format,
                                model: store.settings.selectedModel.displayName)
             detail = "Saved \(url.lastPathComponent)"
+            return true
         } catch {
             detail = "Export failed: \(error.localizedDescription)"
+            return false
         }
+    }
+
+    // MARK: - Notifications
+
+    /// Move to `.failed` and, since the menu bar may be the only surface, tell the
+    /// user with a notification too.
+    private func fail(_ message: String) {
+        phase = .failed(message)
+        notify(title: "Couldn’t record", body: message)
+    }
+
+    private func notify(title: String, body: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: UUID().uuidString,
+                                            content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
     }
 }
 
 struct ContentView: View {
     @ObservedObject var store: SettingsStore
-    @StateObject private var vm: TranscriptionViewModel
+    @ObservedObject var vm: TranscriptionViewModel
     @State private var keyMonitor: Any?
     private let engineLabel: String
 
     init(store: SettingsStore,
-         engineLabel: String,
-         makeEngine: @escaping @Sendable () throws -> TranscribeEngine) {
+         vm: TranscriptionViewModel,
+         engineLabel: String) {
         self.store = store
+        self.vm = vm
         self.engineLabel = engineLabel
-        _vm = StateObject(wrappedValue: TranscriptionViewModel(store: store,
-                                                               makeEngine: makeEngine))
     }
 
     var body: some View {
@@ -256,7 +347,7 @@ struct ContentView: View {
                 ProgressView().controlSize(.large)
                 Text("Transcribing…").font(.title.weight(.semibold))
             }
-        case .recording:
+        case .recording, .paused:
             recordingView
         case .idle, .done, .failed:
             transcriptScroll
@@ -264,13 +355,16 @@ struct ContentView: View {
     }
 
     private var recordingView: some View {
-        VStack(spacing: 20) {
-            RecordingDot()
-            Text("Recording")
+        let paused = vm.phase == .paused
+        return VStack(spacing: 20) {
+            RecordingDot(active: !paused)
+            Text(paused ? "Paused" : "Recording")
                 .font(.system(size: 44, weight: .bold, design: .rounded))
-            Text(store.settings.mode == .streaming
-                 ? "Listening live — speak now."
-                 : "Speak now. Press Space or Stop when you’re done.")
+            Text(paused
+                 ? "Paused — resume or finish from the menu bar."
+                 : (store.settings.mode == .streaming
+                    ? "Listening live — speak now."
+                    : "Speak now. Press Space or Stop when you’re done."))
                 .font(.title3).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             // In streaming mode the transcript grows live; show it under the banner.
@@ -342,16 +436,17 @@ struct ContentView: View {
 /// A pulsing red dot for the recording banner. Manual animation because
 /// `.symbolEffect(.pulse)` needs macOS 14 and the app targets 13.
 private struct RecordingDot: View {
+    var active: Bool = true
     @State private var pulse = false
     var body: some View {
         Circle()
-            .fill(.red)
+            .fill(active ? .red : .secondary)
             .frame(width: 24, height: 24)
-            .scaleEffect(pulse ? 1.15 : 0.75)
-            .opacity(pulse ? 1.0 : 0.5)
-            .shadow(color: .red.opacity(0.6), radius: pulse ? 12 : 2)
+            .scaleEffect(active && pulse ? 1.15 : 0.75)
+            .opacity(active && pulse ? 1.0 : 0.5)
+            .shadow(color: .red.opacity(active ? 0.6 : 0), radius: active && pulse ? 12 : 2)
             .animation(.easeInOut(duration: 0.85).repeatForever(autoreverses: true), value: pulse)
             .onAppear { pulse = true }
-            .accessibilityLabel("Recording")
+            .accessibilityLabel(active ? "Recording" : "Paused")
     }
 }
